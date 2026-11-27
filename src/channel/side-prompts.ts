@@ -1,7 +1,8 @@
 /**
  * The backend-neutral prompt contracts of the TUI's side calls (`/btw`,
- * `/recap`): what one tool-less, single-answer auxiliary call is asked, and
- * how a recap answer is read back. Every backend's side call uses the same
+ * `/recap`, the composer's next-input suggestion): what one tool-less,
+ * single-answer auxiliary call is asked, and how a recap answer is read
+ * back. Every backend's side call uses the same
  * words: DSH sends them over its own derived history (`dsh-adapter/
  * sideQuestion.ts`, `recap.ts`), Claude over a throwaway fork of the
  * conversation (`backends/claude/side-query.ts`).
@@ -111,6 +112,39 @@ This auxiliary call runs alongside the main session; no tools are available and 
 
 Create a compact session recap of the conversation so far, focused on its most recent activity.
 ${RECAP_CONTRACT}`
+}
+
+/**
+ * The next-input suggestion request (composer ghost text, settings
+ * `dsh-tui.composer.nextInputSuggestion`): one tool-less side call that runs
+ * once per settled turn while the composer is empty and idle. Nothing it
+ * returns ever enters the session log — the answer is pure composer UI state.
+ */
+export function nextInputSuggestionPrompt(): string {
+  return `<side-question-context>
+This auxiliary call runs alongside the main session; no tools are available and there is no follow-up turn.
+</side-question-context>
+
+Predict the single line the user is most likely to type next as their next message to you.
+Reply with that line only: the user's voice, the conversation's language, at most 40 characters, no quotes, no explanation, no prefix.
+Never repeat a line the user has already sent in this conversation.
+When no confident prediction is possible, reply with exactly: NONE`
+}
+
+/**
+ * Read the model's suggestion answer back: first non-empty line, fences and
+ * stray quotes stripped, `NONE` (any case) and overlong or multi-line replies
+ * rejected. `null` = no suggestion to show — silent in every failure shape.
+ */
+export function parseNextInputSuggestion(raw: string): string | null {
+  const firstLine = raw.split('\n').map(line => line.trim()).find(line => line !== '') ?? ''
+  const stripped = firstLine.replace(/^```[a-z]*\s*/i, '').replace(/```$/, '').trim()
+  const unquoted = stripped.replace(/^["'「『]+/, '').replace(/["'」』]+$/, '').trim()
+  if (unquoted === '' || unquoted.toUpperCase() === 'NONE') return null
+  // 40 is the prompt's own budget; 80 is the hard ceiling that still fits one
+  // wrapped composer row on every width the TUI supports.
+  if (unquoted.length > 80) return null
+  return unquoted
 }
 
 /**

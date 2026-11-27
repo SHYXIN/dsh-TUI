@@ -7,6 +7,13 @@ import { basename, resolve } from 'node:path'
 import { t } from '../i18n.js'
 import { Box, Text, useInput, useTerminalSize, useTheme, type ScrollBoxHandle } from '../ui.js'
 import { COMPOSER_IMAGE_TOKEN, imageTokenSpans, imageTokenAround, snapOffImageToken, expandImageTokenRange, type ImageTokenSpan } from './composerImageTokens.js'
+import {
+  dismissGhostSuggestion,
+  getGhostSuggestion,
+  requestGhostSuggestion,
+  subscribeGhostSuggestion,
+} from './ghostSuggestion.js'
+import { subscribeGhostSuggestionEnabled, getGhostSuggestionEnabled } from '../tuiDisplayPrefs.js'
 import { EffortChargeGlyph } from './EffortChargeGlyph.js'
 import { EffortInputBorder, type InputBorderLabel } from './EffortInputBorder.js'
 import { EffortTierBadge } from './EffortTierBadge.js'
@@ -1963,6 +1970,60 @@ export function PromptInput({
   const dockedPending = channel.pending.filter(item => item.docked === true)
   const dockCount = dockedPending.length
 
+  // ── Composer next-input suggestion (settings
+  // dsh-tui.composer.nextInputSuggestion, Discussion #2087) ─────────────
+  // One tool-less side call per settled turn predicts the user's next line
+  // and shows it as dim ghost text. The lifecycle store (components/
+  // ghostSuggestion.ts) owns request/abort/timeout; the enable flag is a
+  // live settings store like btw's.
+  const ghostEnabled = React.useSyncExternalStore(subscribeGhostSuggestionEnabled, getGhostSuggestionEnabled)
+  const ghostSuggestion = React.useSyncExternalStore(subscribeGhostSuggestion, getGhostSuggestion)
+  /** The ghost owns keys ONLY in this state: a suggestion exists, the draft
+   *  is empty, the session is idle and ready, no completion menus / help /
+   *  fullscreen editor / vim mode, no docked queue (⏎ then belongs to the
+   *  dock, Claude Code parity), no staged Send-to-Chat chips. */
+  const ghostVisible = ghostSuggestion !== null
+    && value.length === 0
+    && !channel.working
+    && !overlayOpen
+    && !fileOverlayOpen
+    && !expanded
+    && !helpOpen
+    && !vimEnabled
+    && dockCount === 0
+    && (channel.attachedContexts ?? []).length === 0
+    && channel.ready !== false
+  // A session switch retires the suggestion outright (an old conversation's
+  // predicted line has no place above a new one); the store's generation
+  // guard also drops a late answer from the previous session.
+  const ghostSessionId = channel.agentId
+  React.useEffect(() => {
+    dismissGhostSuggestion()
+  }, [ghostSessionId])
+  // The trigger: once per settled turn (working true→false, or a resume
+  // landing idle — the same on-open precedent as auto-recap). Conditions
+  // mirror the display gate MINUS the transient overlays (generating while
+  // Help is open is fine — the ghost simply shows once it closes). Idle
+  // never refreshes: nothing here re-fires until the next turn end or an
+  // enable toggle. `value`/`dockCount` are deliberately READ, not depended
+  // on — a mid-idle draft edit must not mint a new suggestion.
+  React.useEffect(() => {
+    if (!ghostEnabled) return
+    if (suspended) return
+    if (channel.working) {
+      // A new turn aborts any in-flight ask (cancellation trio).
+      dismissGhostSuggestion()
+      return
+    }
+    if (typeof channel.sideQuestion !== 'function') return
+    if ((channel.backendCapabilities as Channel['backendCapabilities'] | undefined)?.sideQuery === false) return
+    if (!channel.rows.some(row => row.kind === 'user' || row.kind === 'assistant')) return
+    if (value.length > 0) return
+    if (dockCount > 0) return
+    if (expanded || helpOpen) return
+    requestGhostSuggestion(channel)
+  }, [ghostEnabled, suspended, channel.working, ghostSessionId])
+
   /** Send the whole dock now (⏎ on an empty draft, or the hint row click):
    *  FIFO, exactly once, through the channel's own delivery chain. */
   const sendDocked = (): void => {
@@ -2596,6 +2657,50 @@ export function PromptInput({
       if (key.rightArrow && cursor === block.start) {
         setInput(value, block.end)
         return
+      }
+    }
+
+    // Composer next-input suggestion (settings
+    // dsh-tui.composer.nextInputSuggestion, Discussion #2087): while the
+    // ghost owns the empty idle prompt it takes exactly three keys — Enter
+    // sends it through the ordinary submit path, Tab fills it as an
+    // editable draft, Esc clears ONLY the ghost. Every other key dismisses
+    // it first (typing, paste, history arrows, mode cycling) and then flows
+    // into its normal arm below; `ghostVisible` already implies the empty,
+    // idle, overlay-free, dock-free, ready state.
+    if (ghostVisible && ghostSuggestion !== null) {
+      const ghostText = ghostSuggestion
+      if (key.escape) {
+        dismissGhostSuggestion()
+        event.stopImmediatePropagation()
+        return
+      }
+      if (key.tab && !key.shift) {
+        // Fill for editing: caret at the end, NOT an undo step — the same
+        // contract as a history recall (the user did not type this line).
+        dismissGhostSuggestion()
+        setInput(ghostText, ghostText.length, 'silent')
+        return
+      }
+      if (key.return && !isMod(key)) {
+        // The shared submit pipeline: a known command runs as a command,
+        // anything else submits like a typed line (history, image refs, the
+        // plugins' transform policies — no bypass). `ghostVisible` already
+        // implies the ready gate. The 80ms enter-debounce stamp keeps a
+        // duplicated `\r`+`\n` event from double-sending.
+        dismissGhostSuggestion()
+        lastEnterAtRef.current = Date.now()
+        if (!tryRunCommand(ghostText)) submitText(ghostText)
+        return
+      }
+      if (
+        input.length > 0 || key.tab || key.backspace || key.delete
+        || key.upArrow || key.downArrow || key.leftArrow || key.rightArrow
+        || key.pageUp || key.pageDown || key.home || key.end
+        || key.wheelUp || key.wheelDown
+      ) {
+        // Any other user input retires the suggestion (proposal: 打字即清).
+        dismissGhostSuggestion()
       }
     }
 
@@ -3703,6 +3808,14 @@ export function PromptInput({
   const inputWidth = expanded
     ? Math.max(1, columns - 4 - editorGutterCols)
     : Math.max(1, columns - 3 - vimBadgeCols - homeButtonCols - (expandEnabled ? 2 : 0))
+  // Ghost suggestion display: clipped to the value box's remaining width.
+  // The empty row's FIRST cell stays the reserved blank caret cell (the IME
+  // preedit anchor — see the empty-input comment above); the ghost starts
+  // strictly AFTER it and never overlays that cell. wrap="truncate" is the
+  // belt-and-braces on top of the clip: one row, no layout shift, ever.
+  const ghostDisplay = ghostVisible
+    ? truncateToWidth(ghostSuggestion ?? '', Math.max(0, inputWidth - 1))
+    : ''
   // 展开态无视折叠块：全屏编辑就是为了看全文（foldBlock 状态保留，
   // 收起后折叠显示恢复）。
   const block = expanded ? null : foldBlock
@@ -4769,6 +4882,15 @@ export function PromptInput({
               // right here, so nothing else may occupy this cell.
               <>
                 {nativeCursor ? <Text>{' '}</Text> : caretCell('empty', ' ')}
+                {/* 下一句输入建议（ghost text）：暗灰文本从保留的空 caret
+                    单元之后开始，绝不覆盖 IME 预编辑锚点；颜色复用状态栏
+                    次级读数的 inactiveShimmer token（零新增视觉层）。
+                    与三幕档名徽标同排共存：徽标是瞬态纯文本流，可接受。 */}
+                {ghostDisplay !== '' && (
+                  <Text color="inactiveShimmer" wrap="truncate">
+                    {ghostDisplay}
+                  </Text>
+                )}
                 {/* 三幕点焰第二幕：空输入行居中短暂浮现档名大写（纯文
                     本流自带偏移空格——不引入嵌套 Box，行数恒定；有文字
                     时不显示）。3 = 行内 `❯ `（2 列）+ 空输入块光标（1

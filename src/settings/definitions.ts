@@ -67,6 +67,14 @@ export const SETTING_DEFINITIONS = {
       { value: 'whale', label: 'Whale', descriptions: { zh: '像素鲸鱼' } },
     ],
   },
+  'composer.nextInputSuggestion': {
+    label: 'Next-input suggestion',
+    descriptions: { zh: '下一句输入建议' },
+    group: 'conversation',
+    hint: 'On: when a turn settles and the input is empty, one extra tool-less call to the current model predicts your next line and shows it dimmed in the composer (Enter sends it, Tab fills it for editing, typing dismisses it). The prediction is composer-only — it never enters the transcript or session log. Off (default): zero extra calls. Applies immediately.',
+    hintDescriptions: { zh: '开启后：每个回合结束且输入框为空时，额外调用一次当前模型预测你的下一句话，以暗色 ghost 文本显示在输入框（Enter 直接发送、Tab 填充后可编辑、任意打字即消失）。预测结果只进输入框，不进转录与会话记录。关闭（默认）：零额外调用。立即生效。' },
+    kind: 'boolean',
+  },
   'diffLayout': {
     label: 'Diff layout',
     descriptions: { zh: 'diff 布局' },

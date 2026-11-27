@@ -817,6 +817,18 @@ export const getBtwContextBudget = btwContextBudgetStore.get
 export const applyBtwContextBudget = btwContextBudgetStore.apply
 
 /**
+ * Composer「下一句输入建议」开关（设置 `dsh-tui.composer.nextInputSuggestion`，
+ * Discussion #2087）：默认关闭。开启后每个落定回合在输入框为空时发一次
+ * 无工具 side call（复用 /btw 的 sideQuery 通道）生成 ghost text——结果只
+ * 进输入框 UI 状态，不落会话记录。PromptInput 直接读本 store（订阅式），
+ * 插件侧在 boot 与 settings watch 两处镜像（与 btw.* 同款接法）。
+ */
+const ghostSuggestionStore = createLiveSetting<boolean>(false, value => value === true)
+export const subscribeGhostSuggestionEnabled = ghostSuggestionStore.subscribe
+export const getGhostSuggestionEnabled = ghostSuggestionStore.get
+export const applyGhostSuggestionEnabled = ghostSuggestionStore.apply
+
+/**
  * Companion 皮肤（设置 `dsh-tui.companion.skin`）：内置 'deepy'（默认，
  * assets/deepy 素材包）、'whaleGirl'（用户提供的鲸娘素材包，assets/
  * whaleGirl）与 'whale'（开屏像素鲸鱼同款分层动画）；插件
