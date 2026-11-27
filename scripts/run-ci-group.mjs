@@ -367,6 +367,11 @@ const GROUPS = {
 // btw 线程逻辑：最近 4 轮窗口与字符预算按整轮裁剪、单问 prompt 不变、线程生命周期
 // （忙碌/中止/新话题/多会话隔离/未读计数），线程只经 sideQuery 发请求。
     ["verify-btw-thread", ['node', '--import', 'tsx/esm', 'scripts/verify-btw-thread.mjs']],
+// 下一句输入建议（composer ghost text，Discussion #2087）：开关默认关零调用；
+// 落定触发恰一次；Enter 走既有提交管线/Tab 填充/Esc 仅清/打字即清；取消三件套
+// （新回合 abort 迟到答案丢弃、会话切换 retire）；sideQuery 能力缺失零调用；
+// NONE/超时静默；idle 不刷新；窄终端单行截断。
+    ["verify-ghost-suggestion", ['node', '--import', 'tsx/esm', 'scripts/verify-ghost-suggestion.tsx']],
 // 窄宽度底栏锚定回归（#1919）：fullscreen 下 StatusLine 字段行必须恒为一行。
 // 修复前布局引擎在 Yoga 用 <1 格的分数宽度探测文本时，会把「按分数宽度换行」
 // 的行高当节点高度（3 列宽的字在 0.82 列下量成 4 行），状态栏行被撑高 4–23
