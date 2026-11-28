@@ -51,7 +51,7 @@ import { decrqm, kittyGraphics, terminalCellSizePixels, terminalWindowSizePixels
 import { TerminalWriteProvider } from './useTerminalNotification.js';
 import { TerminalImagesContext } from './hooks/use-terminal-images.js';
 import { DEFAULT_TERMINAL_CELL_SIZE, resolveTerminalCellSize, type TerminalImagePlacement } from './terminal-image.js';
-import { detachHandoffStdin } from './stdin-handoff.js';
+import { detachHandoffStdin, pauseNativeStdinRead } from './stdin-handoff.js';
 import { claimShutdownInput, type ShutdownInput } from './shutdown-input.js'
 
 const noop = (): void => {};
@@ -2740,6 +2740,11 @@ export default class Ink {
     listener: (...args: unknown[]) => void;
   }> = [];
   private wasRawMode = false;
+  // Windows-only (#2074): the reversible native-read pause taken by
+  // suspendStdin() for the handoff window; resumeStdin() runs it back. The
+  // editor shares the console input buffer with this process, so the
+  // still-pending native read would consume every keystroke typed into it.
+  private nativeReadRestore: (() => void) | undefined = undefined;
   suspendStdin(): void {
     const stdin = this.options.stdin;
     if (!stdin.isTTY) {
@@ -2769,6 +2774,16 @@ export default class Ink {
       stdinWithRaw.setRawMode(false);
       this.wasRawMode = true;
     }
+
+    // Windows (#2074): the editor inherits this console's input buffer, and
+    // the native read this stream still holds pending would consume the
+    // editor's keystrokes before it sees them. Cancel it for the handoff
+    // window — reversibly, unlike detachHandoffStdin, which is reserved for
+    // permanent process handoffs. Guarded so a nested suspend keeps the
+    // first restore closure instead of stashing the no-op `_read`.
+    if (this.nativeReadRestore === undefined) {
+      this.nativeReadRestore = pauseNativeStdinRead(stdin);
+    }
   }
   resumeStdin(): void {
     const stdin = this.options.stdin;
@@ -2782,6 +2797,15 @@ export default class Ink {
         level: 'warn'
       });
     }
+
+    // Bring the native read back FIRST (#2074): resumeStdin's drain below
+    // only covers bytes already inside the stream buffer, so the console
+    // must be refilling again before anything else touches stdin. The
+    // original `_read` goes back before raw mode is re-entered, exactly the
+    // reverse of suspendStdin's pause.
+    const restoreNativeRead = this.nativeReadRestore;
+    this.nativeReadRestore = undefined;
+    restoreNativeRead?.();
 
     // Raw mode FIRST: the editor restored the tty to canonical mode on
     // exit, so keystrokes typed during the handoff window are sitting in
