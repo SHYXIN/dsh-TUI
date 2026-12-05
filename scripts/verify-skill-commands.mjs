@@ -38,7 +38,9 @@ const catalog = [
  *  commands land in. `plan` is pre-owned by another plugin. */
 const registered = new Map([['plan', { description: 'Toggle plan mode', owner: 'other-plugin' }]])
 const commandService = {
-  list: () => [...registered].map(([name, entry]) => ({ name, description: entry.description })),
+  // The real registry's descriptor carries `input` (hint + attachment
+  // admission); the merge reads it, so the fake must expose it too.
+  list: () => [...registered].map(([name, entry]) => ({ name, description: entry.description, ...(entry.input === undefined ? {} : { input: entry.input }) })),
   find: (_target, name) => registered.get(name),
   register(descriptor) {
     if (registered.has(descriptor.name)) throw new Error(`duplicate command: ${descriptor.name}`)
@@ -560,6 +562,86 @@ fire('skills/change')
     check('waterfall: a rejected batch never receives the appended body', rejectedStep?.kind === 'reject', JSON.stringify(rejectedStep))
     preStepHandlers.pop()
     preStepHandlers.pop()
+
+    // ---- composer images: a skill gesture is a model route, so images ride it
+    //
+    // The definition declares `input.attachments`. That declaration is what
+    // makes the composer ADMIT a pasted image for a skill command instead of
+    // refusing it ("/name 不接受图片"), and what makes the registry hand the
+    // admitted durable blocks to the handler. The handler must forward them
+    // into the SAME user message — dropping them silently was the reported bug.
+    {
+      const skillEntry = channel.commandList.find(command => command.name === 'i-h')
+      check(
+        'a skill command advertises composer-image admission',
+        skillEntry?.acceptsImages === true,
+        `acceptsImages=${skillEntry?.acceptsImages}`,
+      )
+      check(
+        'the skill definition itself declares attachment admission',
+        registered.get('i-h')?.input?.attachments === true,
+        JSON.stringify(registered.get('i-h')?.input),
+      )
+      check(
+        'the descriptor hint never renders as a palette tag',
+        skillEntry?.tag === undefined,
+        `tag=${skillEntry?.tag}`,
+      )
+      check(
+        'a command that declares no attachments still refuses images',
+        channel.commandList.find(command => command.name === 'plan')?.acceptsImages !== true,
+      )
+
+      const imageRef = { attachmentId: 'img-verify-1', mediaType: 'image/png', bytes: 68, width: 2, height: 2 }
+      // The dispatch needs the attachment service: `expandComposerMentions`
+      // refuses to ship a `[Image #N]` block without one (it warns instead),
+      // and the adoption must NOT store the bytes again — the registry already
+      // did, so any saveImage call here is the double-store regression.
+      const savedImages = []
+      const attachmentStore = {
+        imageLimits: {
+          mediaTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
+          maxImageBytes: 5 * 1024 * 1024,
+          maxImagesPerMessage: 20,
+          maxMessageImageBytes: 20 * 1024 * 1024,
+          maxImageDimension: 2000,
+          maxImagePixels: 4_000_000,
+        },
+        async saveImage(input) { savedImages.push(input); return imageRef },
+        async readImage() { return { data: new Uint8Array([1, 2, 3]) } },
+      }
+      const kernelCtxGet = ctx.get
+      ctx.get = name => {
+        if (name === 'commands') return commandService
+        if (name === 'skills') return skillsService
+        if (name === 'attachments') return attachmentStore
+        if (name === 'tools') return { get: toolName => (toolName === 'skill' ? {} : undefined) }
+        return undefined
+      }
+      agent.followups.length = 0
+      const imageOutcome = await descriptor.handler({
+        agent,
+        rawInput: ' 看这张图 [Image #1]',
+        attachments: [{ type: 'image', attachment: imageRef }],
+        signal: undefined,
+      })
+      check('an image-bearing gesture reports success', imageOutcome?.kind === 'success', JSON.stringify(imageOutcome))
+      check('an image-bearing gesture delivers exactly one message', await settled(() => agent.followups.length === 1))
+      const imageMessage = agent.followups[0]
+      const imageBlocks = (imageMessage?.content ?? []).filter(block => block?.type === 'image')
+      check(
+        'the image rides the same user message as an image block',
+        imageBlocks.length === 1 && imageBlocks[0]?.attachment?.attachmentId === 'img-verify-1',
+        JSON.stringify(imageMessage?.content?.map(block => block?.type)),
+      )
+      check(
+        'the placeholder stays in the text and resolves to that image',
+        imageMessage?.content?.[0]?.text === '/i-h 看这张图 [Image #1]',
+        imageMessage?.content?.[0]?.text,
+      )
+      check('the adopted image is never stored a second time', savedImages.length === 0, `saveImage=${savedImages.length}`)
+      ctx.get = kernelCtxGet
+    }
 
     // R3 guard: the fallback must never use the inbox inject/steer lane.
     check('R3: fallback never calls agent.inject', agent.injects.length === 0, `injects=${agent.injects.length}`)

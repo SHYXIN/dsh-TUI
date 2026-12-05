@@ -10,6 +10,7 @@ import { hasCommandErrorCode, mapCommandError } from '../command-errors.js'
 import { concreteService, outsideActivation } from '../host-access.js'
 import type { ChannelOwner } from './owner.js'
 import type { SkillRegistry } from './loaded-context.js'
+import type { ChannelImageBlock } from './types.js'
 
 const SKILL_COMMAND_RETRY_MS = 800
 const MAX_SKILL_RETRY_ATTEMPTS = 3
@@ -32,8 +33,12 @@ export function createSkillCatalog(
      *  fallback skill path rides this same entry point and attaches the
      *  rendered body, so the line stays a plain user message (fence, pending
      *  preview and `@` expansion included) and the body is appended to that
-     *  message's step batch — never a turn of its own. */
-    deliverUserText(text: string, placement: 'steer' | 'followup', attach?: UserMessage): void
+     *  message's step batch — never a turn of its own.
+     *  `admittedImages` are the durable references the command registry
+     *  admitted for a gesture that carried composer images; the channel binds
+     *  them to the line's own `[Image #N]` placeholders so the model receives
+     *  them as blocks of that message. */
+    deliverUserText(text: string, placement: 'steer' | 'followup', attach?: UserMessage, admittedImages?: readonly ChannelImageBlock['attachment'][]): void
   },
 ) {
   let commandListSeq = 0
@@ -141,7 +146,11 @@ export function createSkillCatalog(
         // `images` became `attachments` upstream (composer attachment
         // admission); read both so older cohorts keep their image commands.
         const input = descriptor.input as { hint?: string; attachments?: boolean; images?: boolean } | undefined
-        merged.push({ name: descriptor.name, description: descriptor.description, ...(descriptions === undefined ? {} : { descriptions }), tag: input?.hint, external: true, acceptsImages: input?.attachments ?? input?.images === true, ...(registrations.has(descriptor.name) ? { skill: true } : {}) })
+        // A skill's registration hint exists only because the descriptor shape
+        // requires one; the palette row is the skill's own description, so
+        // never render it as a tag.
+        const skill = registrations.has(descriptor.name)
+        merged.push({ name: descriptor.name, description: descriptor.description, ...(descriptions === undefined ? {} : { descriptions }), ...(skill || input?.hint === undefined ? {} : { tag: input.hint }), external: true, acceptsImages: input?.attachments ?? input?.images === true, ...(skill ? { skill: true } : {}) })
       }
     }
     if (!deps.owner.current() || target !== deps.agent()) return
@@ -228,14 +237,29 @@ export function createSkillCatalog(
         // the disposer in the channel's existing lifetime ledger.
         const dispose = outsideActivation(() => commands.register({
           name, description, recordInput: false,
-          handler: async ({ agent: invoker, rawInput, signal }) => {
+          // A skill gesture is a model route, so composer images belong to it:
+          // declaring `attachments` is what makes the composer admit a pasted
+          // image instead of refusing the gesture, and what makes the registry
+          // hand the admitted durable blocks to the handler below. The hint is
+          // required by the descriptor shape and is suppressed from the
+          // palette (the skill's own description is the row text).
+          input: { hint: t('skill-command-input-hint'), attachments: true },
+          handler: async ({ agent: invoker, rawInput, attachments = [], signal }) => {
+            // Composer images ride the gesture into the same user message.
+            // They arrive admitted (durable references); the channel rebinds
+            // them to the line's `[Image #N]` placeholders, so nothing is
+            // stored twice and no image is dropped on the way to the model.
+            // A runtime that predates attachment admission (or a direct
+            // caller) passes none: default to an empty batch rather than
+            // turning every skill gesture into a TypeError.
+            const images = attachments.flatMap(entry => entry.type === 'image' ? [entry.attachment] : [])
             // This registration is bound to this Channel; retained handlers
             // must never redirect another agent into its current session.
             if (!deps.owner.current() || invoker !== deps.agent()) return { kind: 'error', text: t('skill-unavailable', { name }) }
             const tools = ctx.get('tools') as { get(name: string, scope?: unknown): unknown } | undefined
             if (tools?.get('skill', invoker) !== undefined) {
               if (!deps.owner.current() || invoker !== deps.agent()) return { kind: 'error', text: t('skill-unavailable', { name }) }
-              deps.deliverUserText(`/${name}${rawInput}`, deps.working() ? 'steer' : 'followup')
+              deps.deliverUserText(`/${name}${rawInput}`, deps.working() ? 'steer' : 'followup', undefined, images)
               return { kind: 'success' }
             }
             const skill = await registryFor(invoker)?.get(name, { ...viewOptions(invoker), signal })
@@ -246,7 +270,7 @@ export function createSkillCatalog(
             // listener appends the body AFTER the admitted batch — the same
             // shape/order as dsh-tool-skill's gesture boundary (#842).
             const bodyMessage = createUserMessage({ content: [{ type: 'text', text: renderSkillContent(skill as never) }], source: { kind: 'skill-invocation', name, form: 'instructions' } })
-            deps.deliverUserText(`/${name}${rawInput}`, deps.working() ? 'steer' : 'followup', bodyMessage)
+            deps.deliverUserText(`/${name}${rawInput}`, deps.working() ? 'steer' : 'followup', bodyMessage, images)
             return { kind: 'success' }
           },
         }))
