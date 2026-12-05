@@ -92,6 +92,13 @@ export interface ComposerImages {
    *  and return an opaque capability whose visible label belongs to Prompt. */
   stageComposerImage(input: StagedImageInput, generation: number): Promise<StagedImageHandle>
   hasStagedImage(stageId: string): boolean
+  /** Adopt references the store already owns as capabilities of THIS draft,
+   *  bound to the `[Image #N]` placeholders of `text` in first-occurrence
+   *  order. The skill gesture path uses it: the command registry admits the
+   *  composer's images as its own durable references, and forwarding them
+   *  must not save the same bytes twice. An image with no placeholder left
+   *  is dropped (the caller's text is the authority on what ships). */
+  bindAdmittedImages(text: string, attachments: readonly ChannelImageBlock['attachment'][]): readonly ComposerImageRef[]
   discardStagedImage(stageId: string): void
   stagedImage(stageId: string): TranscriptImage | undefined
   stagedImageLimits(): ComposerImageLimits | undefined
@@ -375,6 +382,23 @@ export function createComposerImages(
     return adjustment === undefined ? { stageId } : { stageId, adjustment }
   }
 
+  /** Register a durable reference the store already owns (the command
+   *  registry's admitted copy of a composer image) as a capability of this
+   *  draft — same maps, same facade shape, no second save. */
+  const adoptStagedImage = (attachment: ChannelImageBlock['attachment']): string => {
+    const stageId = randomUUID()
+    stagedImages.set(stageId, attachment)
+    const local = deps.localImages?.()
+    const view = local !== undefined ? local.facade(attachment) : transcriptImageFromAttachment(attachment, () => ctx.get('attachments'))
+    if (view !== undefined) stagedImageViews.set(stageId, view)
+    while (stagedImages.size > STAGED_IMAGE_LIMIT) {
+      const oldest = stagedImages.keys().next().value as string | undefined
+      if (oldest === undefined) break
+      deleteStagedImage(oldest)
+    }
+    return stageId
+  }
+
   return {
     stagedImageGeneration(): number {
       syncSession()
@@ -398,6 +422,26 @@ export function createComposerImages(
     hasStagedImage(stageId: string): boolean {
       syncSession()
       return stagedImages.has(stageId)
+    },
+    bindAdmittedImages(text: string, attachments: readonly ChannelImageBlock['attachment'][]): readonly ComposerImageRef[] {
+      if (attachments.length === 0) return []
+      syncSession()
+      // Distinct placeholders in first-occurrence order. The registry batches
+      // attachments through orderedComposerImages (same de-duplication, same
+      // order) and refuses the whole batch on any miss, so index i of the
+      // batch belongs to token i of this list — the caller's text and its
+      // placeholders stay the authority on what ships.
+      const tokens: string[] = []
+      for (const match of text.matchAll(COMPOSER_IMAGE_TOKEN)) {
+        if (!tokens.includes(match[0])) tokens.push(match[0])
+      }
+      const refs: ComposerImageRef[] = []
+      for (const [index, attachment] of attachments.entries()) {
+        const token = tokens[index]
+        if (token === undefined) break
+        refs.push({ token, stageId: adoptStagedImage(attachment) })
+      }
+      return refs
     },
     discardStagedImage(stageId: string): void {
       // Revocation stays callable after disposal: the composer's own cleanup
