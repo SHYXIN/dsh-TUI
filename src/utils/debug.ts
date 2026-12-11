@@ -34,3 +34,24 @@ export function logMouseDebug(message: string, fields?: Record<string, unknown>)
     // ignore — see doc comment
   }
 }
+
+/**
+ * One opt-in diagnostic file shared by side-effect-free feature probes
+ * (composer next-input suggestion): appends to `~/.dsh-tui/<name>.log` when
+ * `DSH_TUI_DEBUG` is set. The TUI patches `process.stderr.write`, so stderr
+ * logging cannot answer "did the call happen, and what came back" — a file
+ * can. Guarded like {@link logMouseDebug}: diagnostics never take the UI down.
+ * @param name - Log file stem, e.g. 'ghost-debug'.
+ * @param message - Stage name (e.g. 'ask', 'answer', 'timeout').
+ * @param fields - Optional JSON-serialized fields appended to the line.
+ */
+export function logFeatureDebug(name: string, message: string, fields?: Record<string, unknown>): void {
+  if (!process.env.DSH_TUI_DEBUG) return
+  const suffix = fields === undefined ? '' : ` ${JSON.stringify(fields)}`
+  try {
+    const line = `${new Date().toISOString()} ${message}${suffix}\n`
+    appendFileSync(join(DATA_DIR, `${name}.log`), line, { mode: 0o600 })
+  } catch {
+    // ignore — diagnostics are best-effort
+  }
+}
