@@ -17,11 +17,17 @@
  * Nothing here re-requests on its own: idle never refreshes.
  */
 import { nextInputSuggestionPrompt, parseNextInputSuggestion } from '../channel/side-prompts.js'
+import { logFeatureDebug } from '../utils/debug.js'
 
-/** The ask budget, aligned with the `timeoutMs: 3000` precedent in
- *  dsh-adapter/channel/core/host.ts (LLM-class round trips, not local
- *  providers). A slow answer is a silent non-answer — no toast, no retry. */
-export const GHOST_SUGGESTION_TIMEOUT_MS = 3000
+/**
+ * The ask budget. `/btw`-class round trips are fast on direct APIs, but a
+ * gateway model that reasons before answering routinely needs several
+ * seconds for the first token — a 3s budget burned the whole call and showed
+ * nothing, which reads as "the feature is broken". 12s still bounds a hung
+ * provider without crowding the next turn, and a slow answer stays a silent
+ * non-answer: no toast, no retry.
+ */
+export const GHOST_SUGGESTION_TIMEOUT_MS = 12_000
 
 /** The channel surface this store consumes (PromptInput's own port type). */
 interface GhostChannel {
@@ -79,9 +85,14 @@ export function resetGhostSuggestionForTest(): void {
 export function requestGhostSuggestion(channel: GhostChannel): void {
   dismissGhostSuggestion()
   const asked = generation
+  const startedAt = Date.now()
   const controller = new AbortController()
   inFlight = controller
-  const timer = setTimeout(() => controller.abort(), GHOST_SUGGESTION_TIMEOUT_MS)
+  logFeatureDebug('ghost-debug', 'ask', { generation: asked, timeoutMs: GHOST_SUGGESTION_TIMEOUT_MS })
+  const timer = setTimeout(() => {
+    logFeatureDebug('ghost-debug', 'timeout', { generation: asked, elapsedMs: Date.now() - startedAt })
+    controller.abort()
+  }, GHOST_SUGGESTION_TIMEOUT_MS)
   const done = (): void => {
     clearTimeout(timer)
     if (inFlight === controller) inFlight = null
@@ -92,14 +103,25 @@ export function requestGhostSuggestion(channel: GhostChannel): void {
       // A stale request's answer is dropped; an aborted call answers null
       // with no error by the sideQuery contract — silent either way.
       if (asked !== generation) return
-      if (outcome.answer === null) return
-      publish(parseNextInputSuggestion(outcome.answer))
+      if (outcome.answer === null) {
+        logFeatureDebug('ghost-debug', 'null-answer', { elapsedMs: Date.now() - startedAt, ...(outcome.error === undefined ? {} : { error: outcome.error }) })
+        return
+      }
+      const parsed = parseNextInputSuggestion(outcome.answer)
+      logFeatureDebug('ghost-debug', parsed === null ? 'rejected' : 'answer', {
+        elapsedMs: Date.now() - startedAt,
+        raw: outcome.answer.slice(0, 120),
+        ...(parsed === null ? {} : { text: parsed }),
+      })
+      publish(parsed)
     }, () => {
       // Rejections stay silent: a failed prediction is not a user error.
       done()
+      logFeatureDebug('ghost-debug', 'rejected-call', { elapsedMs: Date.now() - startedAt })
     })
   } catch {
     done()
     // A synchronous throw (owner gone) is equally silent.
+    logFeatureDebug('ghost-debug', 'throw', { elapsedMs: Date.now() - startedAt })
   }
 }
