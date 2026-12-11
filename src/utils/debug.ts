@@ -37,20 +37,31 @@ export function logMouseDebug(message: string, fields?: Record<string, unknown>)
 
 /**
  * One opt-in diagnostic file shared by side-effect-free feature probes
- * (composer next-input suggestion): appends to `~/.dsh-tui/<name>.log` when
- * `DSH_TUI_DEBUG` is set. The TUI patches `process.stderr.write`, so stderr
- * logging cannot answer "did the call happen, and what came back" — a file
- * can. Guarded like {@link logMouseDebug}: diagnostics never take the UI down.
- * @param name - Log file stem, e.g. 'ghost-debug'.
+ * (composer next-input suggestion): with `DSH_TUI_DEBUG_<NAME>` set (here
+ * `DSH_TUI_DEBUG_GHOST`), appends to `~/.dsh-tui/<name>.log`. Deliberately
+ * NOT gated on `DSH_TUI_DEBUG`.
+ *
+ * Why a separate switch: `DSH_TUI_DEBUG` turns on `logForDebugging`, which
+ * writes to `process.stderr`; inside the TUI that stream is patched, the
+ * patch re-enters `logForDebugging`, and the reentrancy guard forwards the
+ * bytes to the real terminal. Any per-frame debug line then paints over the
+ * alt screen and the TUI becomes unusable — so a feature probe must never
+ * require it.
+ *
+ * Guarded like {@link logMouseDebug}: diagnostics never take the UI down.
+ * @param name - Probe name; also the file stem and the env suffix
+ *   (`'ghost'` → `DSH_TUI_DEBUG_GHOST` + `~/.dsh-tui/ghost.log`).
  * @param message - Stage name (e.g. 'ask', 'answer', 'timeout').
  * @param fields - Optional JSON-serialized fields appended to the line.
  */
 export function logFeatureDebug(name: string, message: string, fields?: Record<string, unknown>): void {
-  if (!process.env.DSH_TUI_DEBUG) return
+  const flag = `DSH_TUI_DEBUG_${name.replace(/[^a-z0-9]+/giu, '_').toUpperCase()}`
+  if (!process.env[flag]) return
+  const stem = name.replace(/[^a-z0-9]+/giu, '-').toLowerCase()
   const suffix = fields === undefined ? '' : ` ${JSON.stringify(fields)}`
   try {
     const line = `${new Date().toISOString()} ${message}${suffix}\n`
-    appendFileSync(join(DATA_DIR, `${name}.log`), line, { mode: 0o600 })
+    appendFileSync(join(DATA_DIR, `${stem}.log`), line, { mode: 0o600 })
   } catch {
     // ignore — diagnostics are best-effort
   }

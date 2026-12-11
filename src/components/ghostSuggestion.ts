@@ -88,9 +88,9 @@ export function requestGhostSuggestion(channel: GhostChannel): void {
   const startedAt = Date.now()
   const controller = new AbortController()
   inFlight = controller
-  logFeatureDebug('ghost-debug', 'ask', { generation: asked, timeoutMs: GHOST_SUGGESTION_TIMEOUT_MS })
+  logFeatureDebug('ghost', 'ask', { generation: asked, timeoutMs: GHOST_SUGGESTION_TIMEOUT_MS })
   const timer = setTimeout(() => {
-    logFeatureDebug('ghost-debug', 'timeout', { generation: asked, elapsedMs: Date.now() - startedAt })
+    logFeatureDebug('ghost', 'timeout', { generation: asked, elapsedMs: Date.now() - startedAt })
     controller.abort()
   }, GHOST_SUGGESTION_TIMEOUT_MS)
   const done = (): void => {
@@ -104,11 +104,11 @@ export function requestGhostSuggestion(channel: GhostChannel): void {
       // with no error by the sideQuery contract — silent either way.
       if (asked !== generation) return
       if (outcome.answer === null) {
-        logFeatureDebug('ghost-debug', 'null-answer', { elapsedMs: Date.now() - startedAt, ...(outcome.error === undefined ? {} : { error: outcome.error }) })
+        logFeatureDebug('ghost', 'null-answer', { elapsedMs: Date.now() - startedAt, ...(outcome.error === undefined ? {} : { error: outcome.error }) })
         return
       }
       const parsed = parseNextInputSuggestion(outcome.answer)
-      logFeatureDebug('ghost-debug', parsed === null ? 'rejected' : 'answer', {
+      logFeatureDebug('ghost', parsed === null ? 'rejected' : 'answer', {
         elapsedMs: Date.now() - startedAt,
         raw: outcome.answer.slice(0, 120),
         ...(parsed === null ? {} : { text: parsed }),
@@ -117,11 +117,11 @@ export function requestGhostSuggestion(channel: GhostChannel): void {
     }, () => {
       // Rejections stay silent: a failed prediction is not a user error.
       done()
-      logFeatureDebug('ghost-debug', 'rejected-call', { elapsedMs: Date.now() - startedAt })
+      logFeatureDebug('ghost', 'rejected-call', { elapsedMs: Date.now() - startedAt })
     })
   } catch {
     done()
     // A synchronous throw (owner gone) is equally silent.
-    logFeatureDebug('ghost-debug', 'throw', { elapsedMs: Date.now() - startedAt })
+    logFeatureDebug('ghost', 'throw', { elapsedMs: Date.now() - startedAt })
   }
 }
