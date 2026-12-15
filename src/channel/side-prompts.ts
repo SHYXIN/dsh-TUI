@@ -128,7 +128,8 @@ This auxiliary call runs alongside the main session; no tools are available and 
 Predict the single line the user is most likely to type next as their next message to you.
 Reply with that line only: the user's voice, the conversation's language, at most 40 characters, no quotes, no explanation, no prefix.
 Never repeat a line the user has already sent in this conversation.
-When no confident prediction is possible, reply with exactly: NONE`
+Prefer a concrete, useful line over abstaining: an imperfect guess is shown dimmed and costs the user one keystroke to dismiss.
+Reply with exactly NONE only when the conversation gives nothing at all to go on (for example an empty exchange).`
 }
 
 /**
