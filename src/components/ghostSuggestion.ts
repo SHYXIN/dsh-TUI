@@ -88,9 +88,13 @@ export function requestGhostSuggestion(channel: GhostChannel): void {
   const startedAt = Date.now()
   const controller = new AbortController()
   inFlight = controller
-  logFeatureDebug('ghost', 'ask', { generation: asked, timeoutMs: GHOST_SUGGESTION_TIMEOUT_MS })
+  // Always recorded (content-free): the failure paths are silent by design, so a
+  // missing suggestion must be diagnosable without making the user restart under a
+  // debug flag. The predicted text is logged only in verbose mode.
+  const verbose = process.env.DSH_TUI_DEBUG_GHOST !== undefined
+  logFeatureDebug('ghost', 'ask', { generation: asked, timeoutMs: GHOST_SUGGESTION_TIMEOUT_MS }, { always: true })
   const timer = setTimeout(() => {
-    logFeatureDebug('ghost', 'timeout', { generation: asked, elapsedMs: Date.now() - startedAt })
+    logFeatureDebug('ghost', 'timeout', { generation: asked, elapsedMs: Date.now() - startedAt }, { always: true })
     controller.abort()
   }, GHOST_SUGGESTION_TIMEOUT_MS)
   const done = (): void => {
@@ -104,24 +108,25 @@ export function requestGhostSuggestion(channel: GhostChannel): void {
       // with no error by the sideQuery contract — silent either way.
       if (asked !== generation) return
       if (outcome.answer === null) {
-        logFeatureDebug('ghost', 'null-answer', { elapsedMs: Date.now() - startedAt, ...(outcome.error === undefined ? {} : { error: outcome.error }) })
+        logFeatureDebug('ghost', 'null-answer', { elapsedMs: Date.now() - startedAt, ...(outcome.error === undefined ? {} : { error: outcome.error }) }, { always: true })
         return
       }
       const parsed = parseNextInputSuggestion(outcome.answer)
       logFeatureDebug('ghost', parsed === null ? 'rejected' : 'answer', {
         elapsedMs: Date.now() - startedAt,
-        raw: outcome.answer.slice(0, 120),
-        ...(parsed === null ? {} : { text: parsed }),
-      })
+        len: outcome.answer.length,
+        ...(verbose ? { raw: outcome.answer.slice(0, 120) } : {}),
+        ...(parsed === null || !verbose ? {} : { text: parsed }),
+      }, { always: true })
       publish(parsed)
     }, () => {
       // Rejections stay silent: a failed prediction is not a user error.
       done()
-      logFeatureDebug('ghost', 'rejected-call', { elapsedMs: Date.now() - startedAt })
+      logFeatureDebug('ghost', 'rejected-call', { elapsedMs: Date.now() - startedAt }, { always: true })
     })
   } catch {
     done()
     // A synchronous throw (owner gone) is equally silent.
-    logFeatureDebug('ghost', 'throw', { elapsedMs: Date.now() - startedAt })
+    logFeatureDebug('ghost', 'throw', { elapsedMs: Date.now() - startedAt }, { always: true })
   }
 }

@@ -1,6 +1,15 @@
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { DATA_DIR } from './paths.js'
 import { join } from 'node:path'
+
+/** Size of a log file in bytes, 0 when it does not exist yet. */
+function fileSize(path: string): number {
+  try {
+    return statSync(path).size
+  } catch {
+    return 0
+  }
+}
 
 /**
  * Debug logger for the renderer. Writes to stderr only when
@@ -54,14 +63,25 @@ export function logMouseDebug(message: string, fields?: Record<string, unknown>)
  * @param message - Stage name (e.g. 'ask', 'answer', 'timeout').
  * @param fields - Optional JSON-serialized fields appended to the line.
  */
-export function logFeatureDebug(name: string, message: string, fields?: Record<string, unknown>): void {
+export function logFeatureDebug(
+  name: string,
+  message: string,
+  fields?: Record<string, unknown>,
+  options?: { always?: boolean },
+): void {
   const flag = `DSH_TUI_DEBUG_${name.replace(/[^a-z0-9]+/giu, '_').toUpperCase()}`
-  if (!process.env[flag]) return
+  if (options?.always !== true && !process.env[flag]) return
   const stem = name.replace(/[^a-z0-9]+/giu, '-').toLowerCase()
   const suffix = fields === undefined ? '' : ` ${JSON.stringify(fields)}`
   try {
     const line = `${new Date().toISOString()} ${message}${suffix}\n`
-    appendFileSync(join(DATA_DIR, `${stem}.log`), line, { mode: 0o600 })
+    const file = join(DATA_DIR, `${stem}.log`)
+    // Bounded: a line per turn must never grow into an unbounded file.
+    if (fileSize(file) > 512 * 1024) {
+      const kept = readFileSync(file, 'utf8').split('\n').slice(-200).join('\n')
+      writeFileSync(file, kept, { mode: 0o600 })
+    }
+    appendFileSync(file, line, { mode: 0o600 })
   } catch {
     // ignore — diagnostics are best-effort
   }
