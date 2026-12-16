@@ -439,7 +439,12 @@ export interface ChannelUi {
   /** 侧问：无工具单轮 LLM 调用，复用当前会话上下文；结果不落 session log。 */
   sideQuestion(
     question: string,
-    options?: { signal?: AbortSignal; onText?: (delta: string) => void },
+    options?: {
+      signal?: AbortSignal
+      onText?: (delta: string) => void
+      /** Keep only the newest N transcript messages (a cheap, low-latency side ask). */
+      historyLimit?: number
+    },
   ): Promise<{ answer: string | null; error?: string }>
   /**
    * This app's estimate of the context by content type — the weights behind the
