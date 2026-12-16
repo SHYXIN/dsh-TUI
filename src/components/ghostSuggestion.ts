@@ -27,14 +27,14 @@ import { logFeatureDebug } from '../utils/debug.js'
  * provider without crowding the next turn, and a slow answer stays a silent
  * non-answer: no toast, no retry.
  */
-export const GHOST_SUGGESTION_TIMEOUT_MS = 12_000
+export const GHOST_SUGGESTION_TIMEOUT_MS = 20_000
 
 /** The channel surface this store consumes (PromptInput's own port type). */
 interface GhostChannel {
   readonly agentId: string
   sideQuestion(
     question: string,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; historyLimit?: number },
   ): Promise<{ readonly answer: string | null; readonly error?: string }>
 }
 
@@ -82,6 +82,12 @@ export function resetGhostSuggestionForTest(): void {
  * post-timeout) never lands. Errors and `null` answers stay silent — the
  * composer simply has nothing to show.
  */
+/**
+ * How many transcript messages a prediction may replay. The prediction needs the
+ * tail of the conversation only: sending the whole history made every ask slower
+ * as the session grew (median ~10.4s, 68% of asks hit the old 3s→12s fence).
+ */
+export const GHOST_SUGGESTION_HISTORY_MESSAGES = 8
 export function requestGhostSuggestion(channel: GhostChannel): void {
   dismissGhostSuggestion()
   const asked = generation
@@ -102,7 +108,7 @@ export function requestGhostSuggestion(channel: GhostChannel): void {
     if (inFlight === controller) inFlight = null
   }
   try {
-    void channel.sideQuestion(nextInputSuggestionPrompt(), { signal: controller.signal }).then(outcome => {
+    void channel.sideQuestion(nextInputSuggestionPrompt(), { signal: controller.signal, historyLimit: GHOST_SUGGESTION_HISTORY_MESSAGES }).then(outcome => {
       done()
       // A stale request's answer is dropped; an aborted call answers null
       // with no error by the sideQuery contract — silent either way.

@@ -209,7 +209,19 @@ export function createSessionMetadataActions(ctx: Context, deps: {
     }
   }
 
-  const sideQuestion = async (question: string, options?: { signal?: AbortSignal; onText?: (delta: string) => void }) => {
+  /**
+   * Keep only the newest `limit` transcript messages, then drop any tool result
+   * that lost its owning assistant message. A prediction only needs the tail of
+   * the conversation: replaying the whole transcript makes the side ask grow
+   * with session length, which is what pushed it past the reply budget.
+   */
+  const trimTail = (messages: readonly Message[], limit: number | undefined): readonly Message[] => {
+    if (limit === undefined || !Number.isFinite(limit) || limit <= 0 || messages.length <= limit) return messages
+    let start = messages.length - Math.floor(limit)
+    while (start < messages.length && messages[start]?.role === 'tool') start += 1
+    return messages.slice(start)
+  }
+  const sideQuestion = async (question: string, options?: { signal?: AbortSignal; onText?: (delta: string) => void; historyLimit?: number }) => {
     const capture = deps.binding.capture()
     const llm = ctx.get('llm') as SideQuestionLlm | undefined
     if (!llm) return { answer: null, error: t('btw-llm-unavailable') }
@@ -221,7 +233,7 @@ export function createSessionMetadataActions(ctx: Context, deps: {
     const outcome = await runAsSideBranch(agents, capture.agent, () => runSideQuestion({
       stream: llm.stream.bind(llm),
       options: llmRequest(capture, [
-        ...history.messages,
+        ...trimTail(history.messages, options?.historyLimit),
         createUserMessage({ content: [{ type: 'text', text: wrapSideQuestion(question, history.pending) }], source: { kind: 'dsh-tui-btw' } }),
       ], true, signal),
       // Do not let an old session append streamed UI facts after a switch.
