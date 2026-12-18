@@ -67,6 +67,14 @@ export const SETTING_DEFINITIONS = {
       { value: 'whale', label: 'Whale', descriptions: { zh: '像素鲸鱼' } },
     ],
   },
+  'composer.nextInputSuggestion': {
+    label: 'Next-input suggestion',
+    descriptions: { zh: '下一句输入建议' },
+    group: 'conversation',
+    hint: 'On: when a turn settles and the input is empty, one extra tool-less call to the current model predicts your next line and shows it dimmed in the composer (Enter sends it, Tab fills it for editing, typing dismisses it). The prediction is composer-only — it never enters the transcript or session log. Off (default): zero extra calls. Applies immediately.',
+    hintDescriptions: { zh: '开启后：每个回合结束且输入框为空时，额外调用一次当前模型预测你的下一句话，以暗色 ghost 文本显示在输入框（Enter 直接发送、Tab 填充后可编辑、任意打字即消失）。预测结果只进输入框，不进转录与会话记录。关闭（默认）：零额外调用。立即生效。' },
+    kind: 'boolean',
+  },
   'diffLayout': {
     label: 'Diff layout',
     descriptions: { zh: 'diff 布局' },
@@ -126,6 +134,14 @@ export const SETTING_DEFINITIONS = {
       { value: 'transparent', label: 'Transparent', descriptions: { zh: '透明（透出终端背景）' } },
       { value: 'terminal', label: 'Terminal colour', descriptions: { zh: '合成到终端底色' } },
     ],
+  },
+  'imageTextFallback': {
+    label: 'Character-cell image thumbnails',
+    descriptions: { zh: '无图形协议缩略图' },
+    group: 'rendering',
+    hint: 'Render transcript image thumbnails as colored half-block characters when terminal graphics are unavailable (tmux, inline mode, or terminals without Kitty/Sixel). Off shows only [Image · name] without decoding pixels. Applies immediately.',
+    hintDescriptions: { zh: '终端不支持图形协议时（tmux、内联模式或无 Kitty/Sixel），用彩色半块字符绘制对话流图片缩略图。关闭后只显示 [Image · name] 占位符且不解码像素。立即生效。' },
+    kind: 'boolean',
   },
   'jobGroupFold': {
     label: 'Job card groups',

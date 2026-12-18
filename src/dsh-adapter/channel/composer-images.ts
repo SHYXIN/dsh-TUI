@@ -1,4 +1,4 @@
-import type { ServiceLookup } from './channel-host.js'
+﻿import type { ServiceLookup } from './channel-host.js'
 import { randomUUID } from 'node:crypto'
 import { rememberImagePath, transcriptImageFromAttachment } from '../transcript-images.js'
 import { probeImageSize, sniffImageMediaType, adaptImageForAdmission, withinDimensionLimits } from '../../utils/imageResize.js'
@@ -80,6 +80,13 @@ export interface ComposerImageLimits {
   readonly maxImagePixels: number
 }
 
+/** Capabilities adopted from one registry admission, plus the blocks the
+ *  line's placeholders could not claim. */
+export interface AdmittedImageBinding {
+  readonly images: readonly ComposerImageRef[]
+  readonly unbound: readonly ChannelImageBlock['attachment'][]
+}
+
 /** The composer's staged-image capability store plus its draft-binding rules. */
 export interface ComposerImages {
   /** Current composer generation. Async paste continuations capture this
@@ -92,13 +99,24 @@ export interface ComposerImages {
    *  and return an opaque capability whose visible label belongs to Prompt. */
   stageComposerImage(input: StagedImageInput, generation: number): Promise<StagedImageHandle>
   hasStagedImage(stageId: string): boolean
-  /** Adopt references the store already owns as capabilities of THIS draft,
-   *  bound to the `[Image #N]` placeholders of `text` in first-occurrence
-   *  order. The skill gesture path uses it: the command registry admits the
-   *  composer's images as its own durable references, and forwarding them
-   *  must not save the same bytes twice. An image with no placeholder left
-   *  is dropped (the caller's text is the authority on what ships). */
-  bindAdmittedImages(text: string, attachments: readonly ChannelImageBlock['attachment'][]): readonly ComposerImageRef[]
+  /** Adopt durable references the command registry already stored as
+   *  capabilities of THIS draft, bound to the `[Image #N]` placeholders the
+   *  submitting invocation resolved. A skill gesture uses it: forwarding the
+   *  registry's admitted images must not save the same bytes twice. Without
+   *  `tokens` (a direct caller) first-occurrence text order is the only
+   *  grammar available. Attachments with no placeholder are returned as
+   *  `unbound` so the caller can refuse them instead of dropping them. */
+  bindAdmittedImages(
+    text: string,
+    attachments: readonly ChannelImageBlock['attachment'][],
+    tokens?: readonly string[],
+  ): AdmittedImageBinding
+  /** Record the exact ordered tokens one registry invocation submitted for
+   *  `line`. The handler runs inside that invocation's `execute`, before the
+   *  returned release is called, and binds the admitted blocks back to these
+   *  tokens. Re-parsing every token-shaped string would bind a stale
+   *  `[Image #99]` to `[Image #1]`'s bytes. */
+  noteAdmittedImageTokens(line: string, tokens: readonly string[]): () => void
   discardStagedImage(stageId: string): void
   stagedImage(stageId: string): TranscriptImage | undefined
   stagedImageLimits(): ComposerImageLimits | undefined
@@ -280,6 +298,10 @@ export function createComposerImages(
    * New Prompt drafts carry explicit opaque refs instead. */
   const legacyStagedImageRefs = new Map<string, string>()
   let legacyStagedImageSequence = 0
+  /** Ordered tokens of registry invocations currently inside `execute`. The
+   *  handler receives admitted blocks, not the placeholders they came from,
+   *  so the submitting call leaves the resolved token list here. */
+  const admittedImageTokens = new Map<string, readonly string[]>()
   /** UI facades for staged capabilities, one stable object per id so the
    *  component-side decode cache (keyed by object identity) can hit. Keys
    *  mirror `stagedImages` exactly — same insert, evict and clear. */
@@ -291,6 +313,23 @@ export function createComposerImages(
     for (const [token, candidate] of legacyStagedImageRefs) {
       if (candidate === stageId) legacyStagedImageRefs.delete(token)
     }
+  }
+
+  /** Register a durable reference the store already owns (the command
+   *  registry's admitted copy of a composer image) as a capability of this
+   *  draft — same maps, same facade shape, no second save. */
+  const adoptStagedImage = (attachment: ChannelImageBlock['attachment']): string => {
+    const stageId = randomUUID()
+    stagedImages.set(stageId, attachment)
+    const local = deps.localImages?.()
+    const view = local !== undefined ? local.facade(attachment) : transcriptImageFromAttachment(attachment, () => ctx.get('attachments'))
+    if (view !== undefined) stagedImageViews.set(stageId, view)
+    while (stagedImages.size > STAGED_IMAGE_LIMIT) {
+      const oldest = stagedImages.keys().next().value as string | undefined
+      if (oldest === undefined) break
+      deleteStagedImage(oldest)
+    }
+    return stageId
   }
 
   const clearStagedImages = (): void => {
@@ -423,25 +462,30 @@ export function createComposerImages(
       syncSession()
       return stagedImages.has(stageId)
     },
-    bindAdmittedImages(text: string, attachments: readonly ChannelImageBlock['attachment'][]): readonly ComposerImageRef[] {
-      if (attachments.length === 0) return []
+    noteAdmittedImageTokens(line: string, tokens: readonly string[]): () => void {
+      admittedImageTokens.set(line, tokens)
+      return () => {
+        if (admittedImageTokens.get(line) === tokens) admittedImageTokens.delete(line)
+      }
+    },
+    bindAdmittedImages(text, attachments, tokens): AdmittedImageBinding {
+      if (attachments.length === 0) return { images: [], unbound: [] }
+      owner.assertActive()
       syncSession()
-      // Distinct placeholders in first-occurrence order. The registry batches
-      // attachments through orderedComposerImages (same de-duplication, same
-      // order) and refuses the whole batch on any miss, so index i of the
-      // batch belongs to token i of this list — the caller's text and its
-      // placeholders stay the authority on what ships.
-      const tokens: string[] = []
-      for (const match of text.matchAll(COMPOSER_IMAGE_TOKEN)) {
-        if (!tokens.includes(match[0])) tokens.push(match[0])
-      }
+      // The submitting invocation knows which placeholders survived its
+      // orderedComposerImages pass; a direct caller has only the text.
+      const resolved = tokens
+        ?? admittedImageTokens.get(text)
+        ?? Array.from(new Set(Array.from(text.matchAll(COMPOSER_IMAGE_TOKEN), match => match[0])))
       const refs: ComposerImageRef[] = []
-      for (const [index, attachment] of attachments.entries()) {
-        const token = tokens[index]
-        if (token === undefined) break
+      let index = 0
+      for (const token of resolved) {
+        const attachment = attachments[index]
+        if (attachment === undefined) break
         refs.push({ token, stageId: adoptStagedImage(attachment) })
+        index += 1
       }
-      return refs
+      return { images: refs, unbound: attachments.slice(index) }
     },
     discardStagedImage(stageId: string): void {
       // Revocation stays callable after disposal: the composer's own cleanup

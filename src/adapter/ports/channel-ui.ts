@@ -1,5 +1,5 @@
 /** Host-owned in-process Channel contract. No runtime or upstream imports. */
-import type { ChatRow, AgentStatus, TokenUsage, TurnUsageSummary, TurnOutcome, SessionCostByModel, SubagentCostEntry, NotificationItem, ChannelGoal, TodoPanelItem, LoadedContext, PendingMessage, ChannelSceneMetadata, SubagentState, SubagentControl, BackgroundJobState, JobControl, StagedImageInput, StagedImageHandle, ComposerImageRef, ComposerSubmission, ExternalCommandOutcome, TranscriptImage, ResumeResult, EffortOption, PermissionPresetSnapshot, PresetOption, LlmModelInfo, LlmProviderInfo, SkillInfo, CredentialStatus, AgentViewRow, AgentViewDispatchResult, BackgroundResult, RawTrajEvent, TrajectoryLane, TrajectorySource, ChannelSelection, AttachedContext, CompactionStatus, ContextOccupancy, ContextBreakdown, TeamView, ChannelCapabilities, ChannelCostReport, ChannelRateLimit, ChannelSessionRef, BackendModeOption, BackendChannelOption, BackendChannelInput } from './channel-view.js'
+import type { ChatRow, AgentStatus, TokenUsage, TurnUsageSummary, TurnOutcome, SessionCostByModel, SubagentCostEntry, NotificationItem, ChannelGoal, TodoPanelItem, LoadedContext, PendingMessage, ChannelSceneMetadata, SubagentState, SubagentControl, BackgroundJobState, JobControl, StagedImageInput, StagedImageHandle, ComposerImageRef, ComposerSubmission, ExternalCommandOutcome, TranscriptImage, ResumeResult, EffortOption, PermissionPresetSnapshot, PresetOption, LlmModelInfo, LlmProviderInfo, SkillInfo, CredentialStatus, AgentViewRow, AgentViewDispatchResult, BackgroundResult, RawTrajEvent, TrajectoryLane, TrajectorySource, ChannelSelection, AttachedContext, CompactionStatus, ContextOccupancy, ContextBreakdown, TeamView, TimelineView, TimelineEditRequest, TimelineEditOutcome, ExecutionHost, ChannelCapabilities, ChannelCostReport, ChannelRateLimit, ChannelSessionRef, BackendModeOption, BackendChannelOption, BackendChannelInput } from './channel-view.js'
 import type { SpinnerMode, ToolBackground, ScrollGutterMode, PageMarginSetting, StatusBarConfig, SessionModeSpec, SplashFontSetting, JobGroupFoldMode, BrandSetting } from './channel-display.js'
 import type { LocalCommand, CommandCompletion, BalanceResult, FileCandidate, RecapOutcome } from './channel-catalog.js'
 import type { AgentCapabilities } from './channel-capabilities.js'
@@ -256,6 +256,18 @@ export interface ChannelUi {
    * backend has no teams, or the team is only its implicit Lead.
    */
   readonly team: TeamView | undefined
+  /**
+   * The task timeline of the session on screen (DSH: the optional timeline
+   * bundle's `timeline` session projection). `undefined` when the backend
+   * publishes none — the bundle is off, or the backend has no timeline.
+   * Required-and-undefined for the same inventory reason as `team`.
+   */
+  readonly timeline: TimelineView | undefined
+  /**
+   * The non-local execution host the session's tool calls target (DSH: the
+   * `workingDirectoryHost` projection). `undefined` while they run locally.
+   */
+  readonly executionHost: ExecutionHost | undefined
   /** Output tokens per second of the current/last turn's response, when known. */
   readonly tps: number | undefined
   /** Per-turn tps samples (sparkline history), oldest first. */
@@ -439,7 +451,12 @@ export interface ChannelUi {
   /** 侧问：无工具单轮 LLM 调用，复用当前会话上下文；结果不落 session log。 */
   sideQuestion(
     question: string,
-    options?: { signal?: AbortSignal; onText?: (delta: string) => void },
+    options?: {
+      signal?: AbortSignal
+      onText?: (delta: string) => void
+      /** Keep only the newest N transcript messages (a cheap, low-latency side ask). */
+      historyLimit?: number
+    },
   ): Promise<{ answer: string | null; error?: string }>
   /**
    * This app's estimate of the context by content type — the weights behind the
@@ -656,6 +673,14 @@ export interface ChannelUi {
   /** `/goal` on a session with the typed `goals` capability; undefined
    *  otherwise (DSH's /goal is its command registry row). */
   backendGoals(): BackendGoalsHost | undefined
+  /**
+   * Apply one user edit to the session's task timeline (priority, pause or
+   * continue request, discussion note, tree removal) through the backend's
+   * own timeline service. A request or note is also posted to the
+   * conversation, as the web client does. Never throws: a missing service,
+   * a busy session or a backend refusal resolves `{ ok: false }`.
+   */
+  editTimeline(request: TimelineEditRequest): Promise<TimelineEditOutcome>
   /** Read the official permission preset roster and current identity. */
   permissionPresets(): PermissionPresetSnapshot
   /**

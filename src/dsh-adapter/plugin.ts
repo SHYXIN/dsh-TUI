@@ -80,7 +80,7 @@ import { shouldOfferOnboarding } from '../onboardingPrefs.js'
 import { resolveSessionCwd } from '../utils/workspaceRoot.js'
 import { LAUNCH_PROMPT_SENT_ENV, beginRestartAttempt, blockedUpdateMessages, checkForTuiUpdate, describeHostStepReason, describeLauncherStepReason, deliverEngineSkipReport, idleReportMessages, installedTuiVersion, isBootDeadlockTarget, isStandaloneRuntime, isVersionNewer, logRestartEvent, resolveDshProfileName, resolveUpdatePlan, restartTui, updatePlanLayers, updatePlanState, updatePlanSuite, updateTuiAndRestart, writeHandoffNotice, writeLastRunRecord, type TuiRestartOptions, type UpdatePlan } from '../update.js'
 import { getLang, isLang, resolveStartupLang, setLang, t, writeLangPref } from '../i18n.js'
-import { applyBtwContextBudget, applyBtwContextTurns, applyCodeFrameStyle, applyCompanionSkin, applyImageBacking, applyMathImageBacking, applyMathImageScale, applyMathRendering, applyMermaidDiagrams, applyNerdFontIcons, applyPageMargin, applySidePanelOpen, applySidePanelPanels, applySidePanelRatio, applySidePanelSplitEnabled, ALL_SIDE_PANELS, BTW_CONTEXT_BUDGET_MAX, BTW_CONTEXT_BUDGET_MIN, BTW_CONTEXT_TURNS_MAX, BTW_CONTEXT_TURNS_MIN, DEFAULT_PAGE_MARGIN, DEFAULT_STATUS_BAR, isPageMarginMode, normalizeCacheScope, normalizeJobGroupFold, normalizePageMargin, normalizeScrollGutter, normalizeSidePanelPanels, normalizeSidePanelRatio, normalizePluginFieldsOrder, normalizeStatusBar, normalizeToolBackground, parsePageMarginSpec, parsePluginFieldsOrder, parseSidePanelPanels, resolveMathRendering, type CodeFrameStyle, type ImageBacking, type MathImageBacking, type MathImageScale, type MathRendering, type PageMarginSetting, type ScrollGutterMode, type StatusBarConfig, type ToolBackground } from '../tuiDisplayPrefs.js'
+import { applyBtwContextBudget, applyBtwContextTurns, applyCodeFrameStyle, applyCompanionSkin, applyGhostSuggestionEnabled, applyImageBacking, applyImageTextFallback, applyMathImageBacking, applyMathImageScale, applyMathRendering, applyMermaidDiagrams, applyNerdFontIcons, applyPageMargin, applySidePanelOpen, applySidePanelPanels, applySidePanelRatio, applySidePanelSplitEnabled, ALL_SIDE_PANELS, BTW_CONTEXT_BUDGET_MAX, BTW_CONTEXT_BUDGET_MIN, BTW_CONTEXT_TURNS_MAX, BTW_CONTEXT_TURNS_MIN, DEFAULT_PAGE_MARGIN, DEFAULT_STATUS_BAR, isImageTextFallbackDisabledByEnv, isPageMarginMode, normalizeCacheScope, normalizeJobGroupFold, normalizePageMargin, normalizeScrollGutter, normalizeSidePanelPanels, normalizeSidePanelRatio, normalizePluginFieldsOrder, normalizeStatusBar, normalizeToolBackground, parsePageMarginSpec, parsePluginFieldsOrder, parseSidePanelPanels, resolveMathRendering, type CodeFrameStyle, type ImageBacking, type MathImageBacking, type MathImageScale, type MathRendering, type PageMarginSetting, type ScrollGutterMode, type StatusBarConfig, type ToolBackground } from '../tuiDisplayPrefs.js'
 import {
   draftComboConflicts,
   effectiveComboString,
@@ -101,6 +101,8 @@ import { attachSessionListMetadata } from './session-list-metadata.js'
 import { createActivityStore } from './activity-store.js'
 import { createContextOccupancyStore } from './context-occupancy.js'
 import { createTeamRosterStore } from './team-roster.js'
+import { createTimelineStore } from './timeline.js'
+import { createExecutionHostStore } from './execution-host.js'
 import { createTeamCommandEntry, filterTeamReplacedTools } from './team-mode.js'
 import { getHostToastStore, type TuiToastRuntime } from './toast.js'
 import { getHostShortcuts, type TuiShortcutRuntime } from './shortcuts.js'
@@ -111,6 +113,7 @@ import { attachSessionToWorkspace } from './workspace.js'
 import { createLocalWorkspaceRuntime, getHostWorkspaceRuntime } from './workspaces.js'
 import { trackHostSettingsSection, type TuiSettingsField, type TuiSettingsFieldWrite, type TuiSettingsSection } from './settings-sections.js'
 import { compositionRoot, outsideActivation, withHostRootCapability } from './host-access.js'
+import { rootContext } from './cordis-root.js'
 import { createRowAttachment } from './row-attachment.js'
 import { armAdmissionLoader } from './admission-loader.js'
 import { assembleBackendsFromProfile } from './backend-assembly.js'
@@ -1793,6 +1796,11 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   // Read side of the Agent Teams `agentTeam` projection, for the same TDZ
   // reason; empty unless the profile mounts the team service.
   const teamRosterStore = createTeamRosterStore(ctx)
+  // The optional timeline bundle's `timeline` projection and the exec-host
+  // `workingDirectoryHost` projection, for the same TDZ reason; both stay
+  // empty in a composition that does not mount them.
+  const timelineStore = createTimelineStore(ctx)
+  const executionHostStore = createExecutionHostStore(ctx)
   // The channel holds a backend session; this DSH one owns the resolved
   // handle (disposed by the binding when a later adoption replaces it).
   let startupSession: AgentSession
@@ -1918,6 +1926,8 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     seedContextOccupancy: session => contextOccupancyStore.seed(session),
     team: teamRosterStore,
     seedTeam: session => teamRosterStore.seed(session),
+    timeline: timelineStore,
+    executionHost: executionHostStore,
     // A RESUMED session keeps its persisted header cwd (issue #96 review):
     // pre-upgrade sessions recorded the launch directory, and re-resolving
     // from the current launch directory would split @ expansion / file
@@ -2060,6 +2070,10 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   applyCompanionSkin(config.companion?.skin)
   applyBtwContextTurns(config.btw?.contextTurns)
   applyBtwContextBudget(config.btw?.contextBudget)
+  // Composer ghost text (settings `dsh-tui.composer.nextInputSuggestion`):
+  // same live-store pattern as btw.* — PromptInput subscribes above the
+  // channel's version bump; applyDisplay mirrors every settings edit.
+  applyGhostSuggestionEnabled(config.composer?.nextInputSuggestion)
   applyMermaidDiagrams(config.mermaidDiagrams)
   applyNerdFontIcons(config.nerdFontIcons)
   applyCodeFrameStyle(config.codeFrameStyle)
@@ -2067,6 +2081,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   applyMathImageScale(config.mathImageScale ?? 'auto')
   applyMathImageBacking(config.mathImageBacking ?? 'transparent')
   applyImageBacking(config.imageBacking ?? 'transparent')
+  applyImageTextFallback(config.imageTextFallback)
   // Plugin toasts ride the channel's own notification surface: the runtime
   // already sanitized/rate-limited the delivery, the sink only forwards.
   // Without the extensions row (tuiToast absent) plugin toasts are dropped
@@ -2099,6 +2114,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   let bootedLaunchpad = config.launchpad !== false
   let rendererSettingsFrozen = false
   const terminalImagesDisabledByEnv = isEnvTruthy(process.env.DSH_TUI_DISABLE_TERMINAL_IMAGES)
+  const imageTextFallbackDisabledByEnv = isImageTextFallbackDisabledByEnv()
   // The settings service may come up AFTER this plugin's apply: the cordis
   // This namespace uses the TUI's own synchronous settings.json service on
   // every host. Its registered scope is a sparse user layer: clearing a key
@@ -2159,6 +2175,9 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
         mathImageBacking: Schema.union(['transparent', 'terminal']),
         // Transcript-image backing (photos); unset keeps the transparent default.
         imageBacking: Schema.union(['transparent', 'terminal']),
+        // Character-cell transcript thumbnails when graphics are unavailable;
+        // unset inherits `config.imageTextFallback ?? true`.
+        imageTextFallback: Schema.boolean(),
         // Pre-`mathRendering` user layers; `false` still resolves to `source`.
         latexMath: Schema.boolean(),
         // No default on purpose: unset keeps the boot chain decisive
@@ -2299,6 +2318,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       mathImageScale?: MathImageScale
       mathImageBacking?: MathImageBacking
       imageBacking?: ImageBacking
+      imageTextFallback?: boolean
       latexMath?: boolean
       statusBar?: Partial<StatusBarConfig>
       /** Side-panel preferences; every member is optional, and an unset one
@@ -2311,6 +2331,11 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       }
       companion?: {
         skin?: string
+      }
+      /** Composer「下一句输入建议」（settings `composer.*`）：默认关闭；
+       *  未设时落到 cordis.yml 再到 false（opt-in，Discussion #2087）。 */
+      composer?: {
+        nextInputSuggestion?: boolean
       }
       /** btw thread context (settings `btw.*`): turns carried into the
        * next ask and the total character budget; both optional, falling
@@ -2408,6 +2433,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       applyMathImageScale(value.mathImageScale ?? config.mathImageScale ?? 'auto')
       applyMathImageBacking(value.mathImageBacking ?? config.mathImageBacking ?? 'transparent')
       applyImageBacking(value.imageBacking ?? config.imageBacking ?? 'transparent')
+      applyImageTextFallback(value.imageTextFallback ?? config.imageTextFallback)
       channel.setStatusBar(normalizeStatusBar(value.statusBar ?? config.statusBar))
       // Side panel: no channel member — the layout owns module-level stores
       // (they sit above the channel's version bump), so /settings writes them
@@ -2422,6 +2448,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       applyCompanionSkin(value.companion?.skin ?? config.companion?.skin)
       applyBtwContextTurns(value.btw?.contextTurns ?? config.btw?.contextTurns)
       applyBtwContextBudget(value.btw?.contextBudget ?? config.btw?.contextBudget)
+      applyGhostSuggestionEnabled(value.composer?.nextInputSuggestion ?? config.composer?.nextInputSuggestion)
     }
     // Legacy user scopes layer over cordis.yml. Modern Config is already
     // resolved: an unset action must not revive its startup override.
@@ -2623,6 +2650,14 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
           ...settingField('diffLayout'),
         },
         {
+          ...settingField('composer.nextInputSuggestion'),
+          format(value: unknown): string {
+            // Unset in settings.yaml: the effective default is off — same
+            // resolution rule as jumpBack's field (cordis.yml keeps the vote).
+            return String(typeof value === 'boolean' ? value : config.composer?.nextInputSuggestion === true)
+          },
+        },
+        {
           ...settingField('thinkingFold'),
         },
         {
@@ -2723,6 +2758,19 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
         },
         {
           ...settingField('imageBacking'),
+        },
+        {
+          ...settingField('imageTextFallback'),
+          ...(imageTextFallbackDisabledByEnv ? {
+            label: 'Character-cell image thumbnails (forced off)',
+            descriptions: { zh: '无图形协议缩略图（环境强制关闭）' },
+            hint: 'Checkbox saves your preference. Relaunch without DSH_TUI_IMAGE_TEXT_FALLBACK=0 to enable half-block thumbnails.',
+            hintDescriptions: { zh: '勾选框保存偏好；移除 DSH_TUI_IMAGE_TEXT_FALLBACK=0 后重新启动才会生效。' },
+          } : {}),
+          format(value: unknown): string {
+            // Unset in settings.yaml: the effective default is on.
+            return String(typeof value === 'boolean' ? value : config.imageTextFallback !== false)
+          },
         },
         {
           ...settingField('recapOnOpen'),
@@ -4873,7 +4921,7 @@ function disposeRootAndThen(ctx: Context, done: () => void, fallback: number | (
   // A composition still running into this root settles first.
   // The pooled, process-wide resources of every backend this process actually
   // loaded are closed here — after the fiber, never before (P0 D4-P2/P3).
-  void disposeRootSettled(ctx, () => withHostRootCapability(() => ctx.root.fiber.dispose())).finally(() => unloadBackends()).then(
+  void disposeRootSettled(ctx, () => withHostRootCapability(() => rootContext(ctx).fiber.dispose())).finally(() => unloadBackends()).then(
     () => {
       clearTimeout(timer)
       // The teardown's length, to restart.log only (never the terminal).

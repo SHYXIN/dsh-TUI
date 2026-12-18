@@ -238,6 +238,10 @@ export interface Config {
    *  floats photos and illustrations on whatever the terminal shows;
    *  `terminal` composites them onto the terminal's background colour. */
   imageBacking?: ImageBacking
+  /** Character-cell fallback for transcript thumbnails when terminal graphics
+   *  are unavailable (settings `dsh-tui.imageTextFallback`, default on).
+   *  `DSH_TUI_IMAGE_TEXT_FALLBACK=0` forces it off at runtime. */
+  imageTextFallback?: boolean
   /** @deprecated Use `mathRendering`; `false` still means `source`. */
   latexMath?: boolean
   /** Auto recap on open (settings `dsh-tui.recapOnOpen`): opening or resuming a
@@ -284,6 +288,13 @@ export interface Config {
     /** Total character budget of that carried context (default 24000;
      *  the per-answer cap derives internally as min(8k, budget/2)). */
     contextBudget?: number
+  }
+  /** Composer「下一句输入建议」（settings `dsh-tui.composer.*`）：输入框为空
+   *  且空闲时，每个落定回合用一次无工具 side call 预测用户的下一句并显示
+   *  为 ghost text（Discussion #2087）。默认关闭——关闭时零额外模型调用。 */
+  composer?: {
+    /** Ghost text 预测开关（默认 false）。 */
+    nextInputSuggestion?: boolean
   }
   /** Built-in action-shortcut overrides (`paste: 'alt+v'`), keyed by action
    *  id (see the keymap utility). Combos are `ctrl+`/`alt+`/`shift+` plus a
@@ -394,6 +405,7 @@ export const Config: Schema<Config, RuntimeConfig<Config>> = editableConfig<Conf
   mathImageScale: Schema.union(['auto', 'large', 'xlarge']),
   mathImageBacking: Schema.union(['transparent', 'terminal']),
   imageBacking: Schema.union(['transparent', 'terminal']),
+  imageTextFallback: Schema.boolean().default(true),
   latexMath: Schema.boolean(),
   // No `.default()` on purpose (the volatile wrapper swallows it; same rule as
   // splashFont): an unset key must stay distinguishable from an explicit
@@ -467,6 +479,14 @@ export const Config: Schema<Config, RuntimeConfig<Config>> = editableConfig<Conf
       value => normalizeBtwContextBudget(value),
     ),
   }).default({ contextTurns: BTW_CONTEXT_TURNS_DEFAULT, contextBudget: BTW_CONTEXT_BUDGET_DEFAULT }),
+  // Composer ghost text (Discussion #2087): no .default() on purpose (same
+  // rule as jumpBack) — an unset key must stay distinguishable from an
+  // explicit `false` so cordis.yml keeps the deciding vote; the read site
+  // resolves `value.composer?.nextInputSuggestion ?? config.composer?.
+  // nextInputSuggestion ?? false`.
+  composer: Schema.object({
+    nextInputSuggestion: Schema.boolean(),
+  }).required(false),
   // One optional combo string per customizable action (no defaults: unset
   // keeps the built-in binding; see Config.shortcuts).
   shortcuts: Schema.object(

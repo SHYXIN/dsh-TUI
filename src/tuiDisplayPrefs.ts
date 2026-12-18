@@ -554,6 +554,26 @@ export const subscribeImageBacking = imageBackingStore.subscribe
 export const getImageBacking = imageBackingStore.get
 export const applyImageBacking = imageBackingStore.apply
 
+/**
+ * Whether `DSH_TUI_IMAGE_TEXT_FALLBACK` forces character-cell transcript
+ * thumbnails off for this process (`0`, `false`, `no`, `off`).
+ */
+export function isImageTextFallbackDisabledByEnv(): boolean {
+  const flag = process.env.DSH_TUI_IMAGE_TEXT_FALLBACK?.trim().toLowerCase()
+  return flag === '0' || flag === 'false' || flag === 'no' || flag === 'off'
+}
+
+/**
+ * Character-cell fallback for transcript image thumbnails when terminal
+ * graphics cannot paint (settings `dsh-tui.imageTextFallback`, default on).
+ * Only an explicit `false` disables it; `DSH_TUI_IMAGE_TEXT_FALLBACK=0`
+ * (or `false`/`no`/`off`) forces it off regardless of the persisted setting.
+ */
+const imageTextFallbackStore = createLiveSetting<boolean>(true, value => value !== false)
+export const subscribeImageTextFallback = imageTextFallbackStore.subscribe
+export const getImageTextFallback = imageTextFallbackStore.get
+export const applyImageTextFallback = imageTextFallbackStore.apply
+
 // ── Side panel (侧栏) ────────────────────────────────────────────────
 // Settings `dsh-tui.sidePanel.*`. These are module-level live stores (not
 // channel state): the layout needs them above the channel's version bump —
@@ -587,7 +607,7 @@ export function persistentSidePanelId(id: string): string {
 /** Every built-in panel's id in the order the default lays them out. This is
  *  the ordering skeleton of `ALL_SIDE_PANELS`, not a snapshot of what is
  *  enabled: the resolver drops the ids that are not registered. */
-export const DEFAULT_SIDE_PANEL_IDS = 'todo,jobs,agents,info,trajectory,workspace,btw,companion,plugins'
+export const DEFAULT_SIDE_PANEL_IDS = 'todo,task-timeline,jobs,agents,info,trajectory,workspace,btw,companion,plugins'
 
 /** `sidePanel.panels`'s "show everything" token — the default. Under it the
  *  enabled set follows the registry: plugin panels registered later appear
@@ -815,6 +835,18 @@ const btwContextBudgetStore = createLiveSetting<number>(BTW_CONTEXT_BUDGET_DEFAU
 export const subscribeBtwContextBudget = btwContextBudgetStore.subscribe
 export const getBtwContextBudget = btwContextBudgetStore.get
 export const applyBtwContextBudget = btwContextBudgetStore.apply
+
+/**
+ * Composer「下一句输入建议」开关（设置 `dsh-tui.composer.nextInputSuggestion`，
+ * Discussion #2087）：默认关闭。开启后每个落定回合在输入框为空时发一次
+ * 无工具 side call（复用 /btw 的 sideQuery 通道）生成 ghost text——结果只
+ * 进输入框 UI 状态，不落会话记录。PromptInput 直接读本 store（订阅式），
+ * 插件侧在 boot 与 settings watch 两处镜像（与 btw.* 同款接法）。
+ */
+const ghostSuggestionStore = createLiveSetting<boolean>(false, value => value === true)
+export const subscribeGhostSuggestionEnabled = ghostSuggestionStore.subscribe
+export const getGhostSuggestionEnabled = ghostSuggestionStore.get
+export const applyGhostSuggestionEnabled = ghostSuggestionStore.apply
 
 /**
  * Companion 皮肤（设置 `dsh-tui.companion.skin`）：内置 'deepy'（默认，

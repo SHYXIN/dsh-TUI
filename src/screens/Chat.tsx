@@ -95,6 +95,9 @@ import { jobsFocusStore } from '../components/sidePanel/jobsFocusStore.js'
 import { SidePanelLayout } from '../components/sidePanel/SidePanelLayout.js'
 import { SidePanelColumn } from '../components/sidePanel/SidePanelColumn.js'
 import { panelStore } from '../components/sidePanel/PanelStore.js'
+import { requestTaskTimelinePanelOpen, TASK_TIMELINE_PANEL_ID, TaskTimelineStrip, useTaskTimelinePanel } from '../components/sidePanel/timeline/registration.js'
+import { timelineHasContent } from '../channel/timeline.js'
+import { parseCopyCount, resolveCopyReply, type CopyReplyResult } from '../channel/copy-reply.js'
 import { pluginPanelServiceAvailable } from '../components/sidePanel/plugins/pluginPanelService.js'
 import type { PanelPickerRow } from '../components/sidePanel/PanelPicker.js'
 import type { BalanceResult } from '../deepseekBalance.js'
@@ -2437,6 +2440,9 @@ export function Chat({
     ?? channel.stagedImageGeneration?.()
     ?? 0
   const previewGenerationRef = React.useRef(previewBindingGeneration)
+  // Modal preview registers its deduplicated open-original action here so
+  // Chat's `o` shortcut shares loading/error state with the link click.
+  const imagePreviewOpenRef = React.useRef<(() => void) | null>(null)
   // Monotonic click token for `openPresentedImage`: only the newest pending
   // probe may open, so a slow image A cannot land on top of a later image B.
   const presentedImageRequestRef = React.useRef(0)
@@ -3061,7 +3067,7 @@ export function Chat({
     name: string,
     rawInput: string,
     images: readonly ComposerImageRef[] = [],
-    render?: { readonly block?: boolean; readonly report?: boolean },
+    render?: { readonly block?: boolean; readonly report?: boolean; readonly onSuccess?: () => void },
   ): Promise<boolean> => {
     const originAgentBinding = channel.agentBindingGeneration
     return channel.runExternalCommandOutcome(name, rawInput, images).then((outcome) => {
@@ -3070,6 +3076,7 @@ export function Chat({
         channel.notify(t('command-not-found', { name }), { color: 'error' })
         return false
       }
+      if (outcome.kind !== 'error') render?.onSuccess?.()
       if (render?.report === true) {
         const { lines, truncated } = cleanCommandReport(outcome.text)
         if (truncated) lines.push(t('command-output-truncated'))
@@ -4297,6 +4304,60 @@ export function Chat({
         )
         return true
       }
+      case 'copy': {
+        const index = parseCopyCount(rawInput)
+        if (index === undefined) {
+          channel.notify(t('copy-usage'), { color: 'warning', timeoutMs: 4000 })
+          return true
+        }
+        let result: CopyReplyResult
+        try {
+          // The restore callback is the channel's existing "load earlier"
+          // path: DSH pulls the durable session log back into the folded rows,
+          // other backends replay their transcript record. `channel.rows` is a
+          // detached frozen snapshot on ChannelUi, so the callback returns a
+          // fresh read after `loadOlder()`. It only runs when the target reply
+          // is folded, so a normal copy never touches the view.
+          result = resolveCopyReply(
+            channel.rows,
+            index,
+            () => {
+              channel.loadOlder()
+              return channel.rows
+            },
+            { working: channel.working },
+          )
+        } catch (error) {
+          channel.notify(t('copy-restore-failed', { err: cleanCommandError(error) }), { color: 'error', timeoutMs: 8000 })
+          return true
+        }
+        if (result.kind === 'empty') {
+          channel.notify(t('copy-no-reply'), { color: 'warning', timeoutMs: 4000 })
+          return true
+        }
+        if (result.kind === 'out-of-range') {
+          channel.notify(t('copy-out-of-range', { count: result.count }), { color: 'warning', timeoutMs: 4000 })
+          return true
+        }
+        if (result.kind === 'streaming') {
+          channel.notify(t('copy-streaming'), { color: 'warning', timeoutMs: 4000 })
+          return true
+        }
+        if (result.kind === 'folded') {
+          channel.notify(t('copy-folded'), { color: 'warning', timeoutMs: 6000 })
+          return true
+        }
+        const text = result.text
+        // Native clipboard tools plus OSC 52; the returned sequence must
+        // reach stdout or terminals without a native helper copy nothing
+        // (issue #2080). Absorb a late ChannelUi lifetime-ended throw if the
+        // TUI exits while Windows PowerShell or tmux load-buffer is in flight.
+        void setClipboard(text).then(raw => {
+          if (raw) writeRaw?.(raw)
+          channel.notify(t('copied-chars', { n: text.length }), { timeoutMs: 1500 })
+        }).catch(() => undefined)
+        return true
+      }
       case 'init': {
         const backend = channel.backendInit?.()
         if (backend !== undefined) { void backend.run(); return true }
@@ -4816,6 +4877,20 @@ export function Chat({
         }, 0)
         return true
       }
+      case 'timeline': {
+        // The timeline bundle's registry row owns /timeline (open, or import a
+        // checkpoint). Same dispatch as the default branch; a success also
+        // opens the task-timeline panel once its projection registers it.
+        if (!channel.commandList.some(command => command.external && command.name === 'timeline')) return false
+        setHelpOpen(false)
+        // Importing a plan needs an idle session (the plugin refuses it too,
+        // in English only); a bare /timeline only prints its usage.
+        if (rawInput.trim() !== '' && channel.working) {
+          channel.notify(t(WORKING_GATE_NOTICES.timeline), { color: 'warning' })
+          return true
+        }
+        return runExternalCommand(name, rawInput, images, { report: true, onSuccess: requestTaskTimelinePanelOpen })
+      }
       case 'tips':
         setHelpOpen(false)
         dispatchOverlay({ type: 'open', overlay: { kind: 'tips' } })
@@ -4957,6 +5032,9 @@ export function Chat({
     fullscreen: fullscreen && !launchpadShown,
     editorOpen: promptEditorOpen,
   })
+  // The task-timeline panel exists only while the session publishes a timeline.
+  const taskTimeline = channel.timeline
+  useTaskTimelinePanel(taskTimeline, sidePanel.enabledPanelIds)
   /**
    * 「面板上屏」不等于「分栏在渲染」：分栏画出的是 activePanelId 那一块，
    * 而活动面板默认是启用列表第一项。浮层只在侧栏真的显示 btw 线程时让位；
@@ -5475,18 +5553,28 @@ export function Chat({
     // 回退键（←/→ 切面板、z、+/-、Esc 回聊天）兜底。
     // 插件确认浮层（plugin-manage / plugin-install）可从侧栏触发并保持
     // sidePanel.focus === 'panel'，模态期间先让位给浮层自己的 Enter/Esc。
-    if (overlay.kind !== 'plugin-manage' && overlay.kind !== 'plugin-install' && sidePanel.handleKey(input, key, event)) return
+    // 图片预览同样是顶层模态：侧栏已聚焦时它仍覆盖在画面上，o / ← / → /
+    // Esc 必须先归预览卡，否则会被侧栏当成面板键吞掉或切换焦点。侧栏的
+    // 全局快捷键（Ctrl+B / Alt+Z）仍先由侧栏处理，否则模态打开时无法开栏。
+    const previewOwnsKeys = overlay.kind === 'image-preview'
+      && !actionMatches('sidePanel', input, key)
+      && !actionMatches('sidePanelZoom', input, key)
+    if (overlay.kind !== 'plugin-manage' && overlay.kind !== 'plugin-install'
+      && !previewOwnsKeys && sidePanel.handleKey(input, key, event)) return
     const returnCandidate = isPlainReturnInput(input, key)
     const returnNow = Date.now()
     const plainReturn = returnCandidate && returnNow - lastModalEnterAtRef.current >= 80
     if (plainReturn) lastModalEnterAtRef.current = returnNow
     if (overlay.kind === 'image-preview') {
-      // Modal gallery owns plain left/right. Caret peeks below still leave
-      // navigation with PromptInput. Esc/Ctrl+C/Enter keep their close semantics.
+      // Modal gallery owns plain left/right and `o` (open original in system
+      // viewer). Caret peeks below still leave navigation and typing with
+      // PromptInput. Esc/Ctrl+C/Enter keep their close semantics.
       if (key.escape || (key.ctrl && input === 'c') || plainReturn) {
         dispatchOverlay({ type: 'close' })
       } else if (!key.ctrl && !key.meta && !key.shift && (key.leftArrow || key.rightArrow)) {
         dispatchOverlay({ type: 'image-step', delta: key.leftArrow ? -1 : 1 })
+      } else if (!key.ctrl && !key.meta && (input === 'o' || input === 'O')) {
+        imagePreviewOpenRef.current?.()
       }
       event.stopImmediatePropagation()
       return
@@ -7514,6 +7602,7 @@ export function Chat({
           index: previewIndex, total: previewGallery.length,
           onPrevious: () => stepPreview(-1), onNext: () => stepPreview(1),
         } : undefined}
+        openOriginalRef={activePreview.peek ? undefined : imagePreviewOpenRef}
         onClose={activePreview.peek
           ? () => setPeekSuppressed(peekKey(activePreview.image, activePreview.title))
           : () => dispatchOverlay({ type: 'close-if', kind: 'image-preview' })}
@@ -7754,6 +7843,12 @@ export function Chat({
             onToggle={toggleTodoFooter}
             idleDismissal
           />
+        )}
+        {/* 任务时间线：分栏正显示它（活动面板）时由右栏承载；否则底部一行进度——
+            非活动面板是 display:none，启用了也看不见。 */}
+        {!(sidePanel.split && sidePanel.activePanelId === TASK_TIMELINE_PANEL_ID)
+          && timelineHasContent(taskTimeline) && taskTimeline.trees.length > 0 && (
+          <TaskTimelineStrip timeline={taskTimeline} />
         )}
         {recap !== null && recap.auto && !recap.expanded && (
           <AutoRecapRow
